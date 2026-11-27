@@ -1658,24 +1658,29 @@ function _asegurarCitacionesParaTardanzas() {
     }).catch(() => { _cargandoCitTard = false; });
 }
 
-// Busca la citación de tardanzas que corresponde a un estudiante en un mes/año.
+// ¿La citación 'c' corresponde a ese mes/año de tardanzas?
 // Funciona con o sin columnas de enlace: si no están, lo deduce de Observaciones.
-function _citacionDeTardanza(estudiante, mes, anio) {
-    const objetivo = normalizarNombreCmp(estudiante);
+function _citacionCoincideMesAnio(c, mes, anio) {
     const mesL = String(mes || '').toLowerCase().trim();
     const anioS = String(anio || '').trim();
-    const matches = (datosCitaciones || []).filter(c => {
-        if (normalizarNombreCmp(c['Estudiante'] || '') !== objetivo) return false;
-        if (!String(c['Motivo'] || '').toLowerCase().includes('tardanza')) return false;
-        const cMes = String(c['Mes Tardanza'] || '').toLowerCase().trim();
-        const cAnio = String(c['Año Tardanza'] || '').trim();
-        if (cMes) return cMes === mesL && (!cAnio || cAnio === anioS);
-        const obs = String(c['Observaciones'] || '').toLowerCase();
-        const m = obs.match(/en\s+([a-záéíóúñ]+)\s+(\d{4})/);
-        if (m) return m[1] === mesL && m[2] === anioS;
-        const f = String(c['Fecha de la cita'] || c['Fecha de citación'] || '');
-        return anioS && f.includes(anioS);
-    });
+    const cMes = String(c['Mes Tardanza'] || '').toLowerCase().trim();
+    const cAnio = String(c['Año Tardanza'] || '').trim();
+    if (cMes) return cMes === mesL && (!cAnio || cAnio === anioS);
+    const obs = String(c['Observaciones'] || '').toLowerCase();
+    const m = obs.match(/en\s+([a-záéíóúñ]+)\s+(\d{4})/);
+    if (m) return m[1] === mesL && m[2] === anioS;
+    const f = String(c['Fecha de la cita'] || c['Fecha de citación'] || '');
+    return !!anioS && f.includes(anioS);
+}
+
+// Devuelve la citación de tardanzas MÁS RECIENTE de un estudiante en un mes/año
+// (para mostrar en la columna Citación el estado de la última citación).
+function _citacionDeTardanza(estudiante, mes, anio) {
+    const objetivo = normalizarNombreCmp(estudiante);
+    const matches = (datosCitaciones || []).filter(c =>
+        normalizarNombreCmp(c['Estudiante'] || '') === objetivo &&
+        String(c['Motivo'] || '').toLowerCase().includes('tardanza') &&
+        _citacionCoincideMesAnio(c, mes, anio));
     return matches.length ? matches[matches.length - 1] : null;
 }
 
@@ -1703,12 +1708,18 @@ async function _registrarCitacionTardanza(estudiante, curso, mes, anio, total, f
             normalizarNombreCmp(e['Nombre Estudiante'] || e['Nombre Completo'] || e.nombre || '') === normalizarNombreCmp(estudiante));
         curso = est ? (est['Curso'] || est.curso || '') : '';
     }
-    // Evitar duplicados: ya hay citación de tardanza de ese estudiante en ese mes/año
-    if (_citacionDeTardanza(estudiante, mes, anio)) {
-        if (typeof mostrarNotificacionToast === 'function') mostrarNotificacionToast('ℹ️ Ya existía una citación de este mes para ' + estudiante + '.');
+    const hoy = new Date().toLocaleDateString('es-DO');
+    // Cada vez que se cita queda constancia (una citación por envío). Solo se
+    // evita el doble clic accidental del MISMO DÍA para el mismo estudiante/mes.
+    const yaHoy = (datosCitaciones || []).some(c =>
+        normalizarNombreCmp(c['Estudiante'] || '') === normalizarNombreCmp(estudiante) &&
+        String(c['Motivo'] || '').toLowerCase().includes('tardanza') &&
+        String(c['Fecha de citación'] || '') === hoy &&
+        _citacionCoincideMesAnio(c, mes, anio));
+    if (yaHoy) {
+        if (typeof mostrarNotificacionToast === 'function') mostrarNotificacionToast('ℹ️ Ya registraste hoy una citación para ' + estudiante + '.');
         return;
     }
-    const hoy = new Date().toLocaleDateString('es-DO');
     const dias = (fechas || []).filter(Boolean).map(f => { const m = String(f).match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}` : String(f); }).join(', ');
     const obs = `Citación automática por ${total} tardanzas en ${mes} ${anio}` + (dias ? ` (días ${dias})` : '') + `. Enviado por WhatsApp a: ${numeroLabel || 'contacto'}.`;
     const registro = {
@@ -1849,8 +1860,8 @@ function cargarTablaTardanzas() {
             <td>${g.curso}</td>
             <td>${g.mes} ${g.año}</td>
             <td><strong>${g.total}</strong></td>
-            <td onclick="event.stopPropagation();">${_celdaCitacionTardanza(g.estudiante, g.mes, g.año, g.total)}</td>
-            <td onclick="event.stopPropagation();">${botonCircular}</td>
+            <td style="vertical-align:middle;" onclick="event.stopPropagation();">${_celdaCitacionTardanza(g.estudiante, g.mes, g.año, g.total)}</td>
+            <td style="vertical-align:middle;white-space:nowrap;" onclick="event.stopPropagation();">${botonCircular}</td>
         </tr>
         `;
     }).join('');
@@ -2025,8 +2036,8 @@ function buscarTardanzas() {
             <td>${g.curso}</td>
             <td>${g.mes} ${g.año}</td>
             <td><strong>${g.total}</strong></td>
-            <td onclick="event.stopPropagation();">${_celdaCitacionTardanza(g.estudiante, g.mes, g.año, g.total)}</td>
-            <td onclick="event.stopPropagation();">${botonCircular}</td>
+            <td style="vertical-align:middle;" onclick="event.stopPropagation();">${_celdaCitacionTardanza(g.estudiante, g.mes, g.año, g.total)}</td>
+            <td style="vertical-align:middle;white-space:nowrap;" onclick="event.stopPropagation();">${botonCircular}</td>
         </tr>
     `;
     }).join('');
