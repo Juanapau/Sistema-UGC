@@ -1166,6 +1166,14 @@ function exportarIncidencias() {
 function crearModalTardanzas() {
     const html = `
 <div id="modalTardanzas" class="modal" style="display:block;">
+    <style>
+        /* Alto uniforme para todas las filas de tardanzas (con o sin botones/citación) */
+        #bodyTardanzas td { height:42px; padding-top:6px !important; padding-bottom:6px !important; vertical-align:middle; }
+        /* La celda de Acción (botones inline-block) genera espacio fantasma por la
+           línea base; line-height:0 + botones un poco más compactos igualan el alto. */
+        #bodyTardanzas td:last-child { line-height:0; }
+        #bodyTardanzas td:last-child .btn { vertical-align:middle; padding-top:2px !important; padding-bottom:2px !important; }
+    </style>
     <div class="modal-content">
         <div class="modal-header">
             <h2>⏰ Registro de Tardanzas</h2>
