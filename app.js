@@ -304,7 +304,7 @@ async function recargarIncidencias() {
 
 async function recargarTardanzas() {
     const tbody = document.getElementById('bodyTardanzas');
-    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:40px;color:#666;">🔄 Recargando...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:#666;">🔄 Recargando...</td></tr>';
     
     if (CONFIG.urlTardanzas) {
         const datos = await cargarDatosDesdeGoogleSheets(CONFIG.urlTardanzas);
@@ -313,14 +313,14 @@ async function recargarTardanzas() {
             cargarTablaTardanzas();
             mostrarAlerta('alertTardanzas', `✅ ${datos.length} tardanzas recargadas`);
         } else {
-            tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:40px;color:#dc3545;">⚠️ No se pudieron cargar los datos</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:#dc3545;">⚠️ No se pudieron cargar los datos</td></tr>';
         }
     }
 }
 
 async function recargarContactos() {
     const tbody = document.getElementById('bodyContactos');
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:#666;">🔄 Recargando...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:#666;">🔄 Recargando...</td></tr>';
     
     if (CONFIG.urlContactos) {
         const datos = await cargarDatosDesdeGoogleSheets(CONFIG.urlContactos);
@@ -335,7 +335,7 @@ async function recargarContactos() {
             cargarTablaContactos();
             mostrarAlerta('alertContactos', `✅ ${datos.length} contactos recargados`);
         } else {
-            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:#dc3545;">⚠️ No se pudieron cargar los datos</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:#dc3545;">⚠️ No se pudieron cargar los datos</td></tr>';
         }
     }
 }
@@ -1275,6 +1275,7 @@ function crearModalTardanzas() {
                             <th>Curso</th>
                             <th>Mes</th>
                             <th>Total Mes</th>
+                            <th>Citación</th>
                             <th>Acción</th>
                         </tr>
                     </thead>
@@ -1638,10 +1639,114 @@ function registrarTardanza(e) {
     cargarTablaTardanzas();
 }
 
+// ============================================================
+// ENLACE TARDANZAS ↔ CITACIÓN
+// Al enviar el WhatsApp de tardanzas se crea sola una citación;
+// y la columna "Citación" de Tardanzas muestra, leyendo las
+// citaciones, si el padre asistió o no. Clave: estudiante+mes+año.
+// ============================================================
+let _cargandoCitTard = false;
+function _asegurarCitacionesParaTardanzas() {
+    if (_cargandoCitTard) return;
+    if (Array.isArray(datosCitaciones) && datosCitaciones.length) return;
+    if (!CONFIG.urlCitaciones) return;
+    _cargandoCitTard = true;
+    cargarDatosDesdeGoogleSheets(CONFIG.urlCitaciones).then(d => {
+        datosCitaciones = Array.isArray(d) ? d : [];
+        _cargandoCitTard = false;
+        if (document.getElementById('bodyTardanzas')) cargarTablaTardanzas();
+    }).catch(() => { _cargandoCitTard = false; });
+}
+
+// Busca la citación de tardanzas que corresponde a un estudiante en un mes/año.
+// Funciona con o sin columnas de enlace: si no están, lo deduce de Observaciones.
+function _citacionDeTardanza(estudiante, mes, anio) {
+    const objetivo = normalizarNombreCmp(estudiante);
+    const mesL = String(mes || '').toLowerCase().trim();
+    const anioS = String(anio || '').trim();
+    const matches = (datosCitaciones || []).filter(c => {
+        if (normalizarNombreCmp(c['Estudiante'] || '') !== objetivo) return false;
+        if (!String(c['Motivo'] || '').toLowerCase().includes('tardanza')) return false;
+        const cMes = String(c['Mes Tardanza'] || '').toLowerCase().trim();
+        const cAnio = String(c['Año Tardanza'] || '').trim();
+        if (cMes) return cMes === mesL && (!cAnio || cAnio === anioS);
+        const obs = String(c['Observaciones'] || '').toLowerCase();
+        const m = obs.match(/en\s+([a-záéíóúñ]+)\s+(\d{4})/);
+        if (m) return m[1] === mesL && m[2] === anioS;
+        const f = String(c['Fecha de la cita'] || c['Fecha de citación'] || '');
+        return anioS && f.includes(anioS);
+    });
+    return matches.length ? matches[matches.length - 1] : null;
+}
+
+// Devuelve el HTML de la celda "Citación" de la tabla de tardanzas.
+function _celdaCitacionTardanza(estudiante, mes, anio, total) {
+    if (Number(total) < 3) return '<span style="color:#999;">—</span>';
+    const c = _citacionDeTardanza(estudiante, mes, anio);
+    if (!c) return '<span style="color:#9aa6b2;font-size:0.8em;">— sin citar —</span>';
+    const a = c['Asistencia'] || 'Pendiente';
+    const color = (typeof colorAsistencia === 'function') ? colorAsistencia(a) : '#f59e0b';
+    return `<span style="background:${color};color:white;padding:3px 9px;border-radius:12px;font-size:0.78em;white-space:nowrap;">${a}</span>`;
+}
+
+// Crea automáticamente la citación al enviar el WhatsApp de tardanzas.
+async function _registrarCitacionTardanza(estudiante, curso, mes, anio, total, fechas, numeroLabel, numero) {
+    if (!CONFIG.urlCitaciones) return;
+    // Deducir año de las fechas si no vino
+    if (!anio) {
+        const yrs = (fechas || []).map(x => { const m = String(x).match(/^(\d{4})/); return m ? m[1] : null; }).filter(Boolean);
+        anio = yrs.length ? yrs[0] : String(new Date().getFullYear());
+    }
+    // Deducir curso si no vino
+    if (!curso) {
+        const est = (datosContactos || []).concat(datosEstudiantes || []).find(e =>
+            normalizarNombreCmp(e['Nombre Estudiante'] || e['Nombre Completo'] || e.nombre || '') === normalizarNombreCmp(estudiante));
+        curso = est ? (est['Curso'] || est.curso || '') : '';
+    }
+    // Evitar duplicados: ya hay citación de tardanza de ese estudiante en ese mes/año
+    if (_citacionDeTardanza(estudiante, mes, anio)) {
+        if (typeof mostrarNotificacionToast === 'function') mostrarNotificacionToast('ℹ️ Ya existía una citación de este mes para ' + estudiante + '.');
+        return;
+    }
+    const hoy = new Date().toLocaleDateString('es-DO');
+    const dias = (fechas || []).filter(Boolean).map(f => { const m = String(f).match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}` : String(f); }).join(', ');
+    const obs = `Citación automática por ${total} tardanzas en ${mes} ${anio}` + (dias ? ` (días ${dias})` : '') + `. Enviado por WhatsApp a: ${numeroLabel || 'contacto'}.`;
+    const registro = {
+        'Año Escolar': (typeof ANIO_ACTIVO !== 'undefined' ? ANIO_ACTIVO : ''),
+        'Estudiante': estudiante,
+        'Curso': curso,
+        'Motivo': 'Tardanzas frecuentes',
+        'Fecha de citación': hoy,
+        'Medio': 'WhatsApp',
+        'Fecha de la cita': hoy,
+        'Asistencia': 'Pendiente',
+        'Excusa': '',
+        'Acuerdos': '',
+        'Cumplimiento': 'Sin revisar',
+        'Observaciones': obs,
+        'Registrado por': 'Sistema (Tardanzas)',
+        // Campos de enlace (se guardan si existen esas columnas en la hoja)
+        'Mes Tardanza': mes,
+        'Año Tardanza': String(anio),
+        'Cantidad': String(total),
+        'Número Enviado': (numeroLabel || '') + (numero ? ` (${numero})` : ''),
+        'Origen': 'Tardanzas'
+    };
+    try {
+        await enviarGoogleSheets(CONFIG.urlCitaciones, registro, 'agregar');
+        datosCitaciones.push(registro);
+        if (typeof mostrarNotificacionToast === 'function') mostrarNotificacionToast('📄 Citación registrada automáticamente.');
+        if (document.getElementById('bodyTardanzas')) cargarTablaTardanzas();
+    } catch (e) {
+        console.error('No se pudo crear la citación automática:', e);
+    }
+}
+
 function cargarTablaTardanzas() {
+    _asegurarCitacionesParaTardanzas();
     const tbody = document.getElementById('bodyTardanzas');
     if (datosTardanzas.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:#999;">No hay tardanzas</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:#999;">No hay tardanzas</td></tr>';
         return;
     }
     
@@ -1677,7 +1782,7 @@ function cargarTablaTardanzas() {
             .sort((a, b) => b.total - a.total);
 
         if (conMas10.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:#999;">No hay estudiantes con más de 12 tardanzas acumuladas</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:#999;">No hay estudiantes con más de 12 tardanzas acumuladas</td></tr>';
             return;
         }
         tbody.innerHTML = conMas10.map((e, idx) => {
@@ -1695,6 +1800,7 @@ function cargarTablaTardanzas() {
                         ${e.total} tardanzas acumuladas
                     </span>
                 </td>
+                <td><span style="color:#999;">—</span></td>
                 <td><span style="color:#999;font-size:0.85em;">-</span></td>
             </tr>`;
         }).join('');
@@ -1708,7 +1814,7 @@ function cargarTablaTardanzas() {
     });
 
     if (gruposFiltrados.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:#999;">No hay estudiantes con el criterio seleccionado</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:#999;">No hay estudiantes con el criterio seleccionado</td></tr>';
         return;
     }
     
@@ -1723,14 +1829,14 @@ function cargarTablaTardanzas() {
             icono = '⚠️';
             botonCircular = `
                 <button class="btn btn-generar-circular" data-estudiante="${g.estudiante}" data-curso="${g.curso}" data-total="${g.total}" data-mes="${g.mes}" data-año="${g.año}" style="background:#f59e0b;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;margin-right:5px;">📄 Circular</button>
-                <button class="btn btn-whatsapp-tardanza" data-estudiante="${g.estudiante}" data-total="${g.total}" data-mes="${g.mes}" data-fechas="${(g.fechas || []).join('|')}" style="background:#25D366;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;">💬 WhatsApp</button>
+                <button class="btn btn-whatsapp-tardanza" data-estudiante="${g.estudiante}" data-total="${g.total}" data-mes="${g.mes}" data-curso="${g.curso}" data-año="${g.año}" data-fechas="${(g.fechas || []).join('|')}" style="background:#25D366;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;">💬 WhatsApp</button>
             `;
         } else if (g.total > 3) {
             colorFondo = 'style="background-color:#f8d7da;"'; // Rojo claro
             icono = '🚨';
             botonCircular = `
                 <button class="btn btn-generar-circular" data-estudiante="${g.estudiante}" data-curso="${g.curso}" data-total="${g.total}" data-mes="${g.mes}" data-año="${g.año}" style="background:#dc2626;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;margin-right:5px;">⚠️ Circular</button>
-                <button class="btn btn-whatsapp-tardanza" data-estudiante="${g.estudiante}" data-total="${g.total}" data-mes="${g.mes}" data-fechas="${(g.fechas || []).join('|')}" style="background:#25D366;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;">💬 WhatsApp</button>
+                <button class="btn btn-whatsapp-tardanza" data-estudiante="${g.estudiante}" data-total="${g.total}" data-mes="${g.mes}" data-curso="${g.curso}" data-año="${g.año}" data-fechas="${(g.fechas || []).join('|')}" style="background:#25D366;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;">💬 WhatsApp</button>
             `;
         } else {
             botonCircular = '<span style="color:#999;font-size:0.85em;">-</span>';
@@ -1743,6 +1849,7 @@ function cargarTablaTardanzas() {
             <td>${g.curso}</td>
             <td>${g.mes} ${g.año}</td>
             <td><strong>${g.total}</strong></td>
+            <td onclick="event.stopPropagation();">${_celdaCitacionTardanza(g.estudiante, g.mes, g.año, g.total)}</td>
             <td onclick="event.stopPropagation();">${botonCircular}</td>
         </tr>
         `;
@@ -1769,8 +1876,10 @@ function cargarTablaTardanzas() {
                 const estudiante = this.dataset.estudiante;
                 const total = this.dataset.total;
                 const mes = this.dataset.mes;
+                const curso = this.dataset.curso || '';
+                const anio = this.dataset.año || '';
                 const fechas = (this.dataset.fechas || '').split('|').filter(Boolean);
-                enviarWhatsAppTardanzas(estudiante, total, mes, fechas);
+                enviarWhatsAppTardanzas(estudiante, total, mes, fechas, curso, anio);
             });
         });
     }, 100);
@@ -1846,7 +1955,7 @@ function buscarTardanzas() {
             .sort((a, b) => b.total - a.total);
 
         if (conMas10.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:#999;">No hay estudiantes con más de 12 tardanzas acumuladas</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:#999;">No hay estudiantes con más de 12 tardanzas acumuladas</td></tr>';
             return;
         }
         tbody.innerHTML = conMas10.map((e, idx) => {
@@ -1864,6 +1973,7 @@ function buscarTardanzas() {
                         ${e.total} tardanzas acumuladas
                     </span>
                 </td>
+                <td><span style="color:#999;">—</span></td>
                 <td><span style="color:#999;font-size:0.85em;">-</span></td>
             </tr>`;
         }).join('');
@@ -1879,7 +1989,7 @@ function buscarTardanzas() {
     console.log(`✅ Grupos finales a mostrar: ${gruposFiltrados.length}`);
     
     if (gruposFiltrados.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:#999;">No hay estudiantes con el criterio seleccionado</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:#999;">No hay estudiantes con el criterio seleccionado</td></tr>';
         return;
     }
     
@@ -1895,14 +2005,14 @@ function buscarTardanzas() {
             icono = '⚠️';
             botonCircular = `
                 <button class="btn btn-generar-circular" data-estudiante="${g.estudiante}" data-curso="${g.curso}" data-total="${g.total}" data-mes="${g.mes}" data-año="${g.año}" style="background:#f59e0b;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;margin-right:5px;">📄 Circular</button>
-                <button class="btn btn-whatsapp-tardanza" data-estudiante="${g.estudiante}" data-total="${g.total}" data-mes="${g.mes}" data-fechas="${(g.fechas || []).join('|')}" style="background:#25D366;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;">💬 WhatsApp</button>
+                <button class="btn btn-whatsapp-tardanza" data-estudiante="${g.estudiante}" data-total="${g.total}" data-mes="${g.mes}" data-curso="${g.curso}" data-año="${g.año}" data-fechas="${(g.fechas || []).join('|')}" style="background:#25D366;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;">💬 WhatsApp</button>
             `;
         } else if (g.total > 3) {
             colorFondo = 'style="background-color:#f8d7da;"'; // Rojo claro
             icono = '🚨';
             botonCircular = `
                 <button class="btn btn-generar-circular" data-estudiante="${g.estudiante}" data-curso="${g.curso}" data-total="${g.total}" data-mes="${g.mes}" data-año="${g.año}" style="background:#dc2626;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;margin-right:5px;">⚠️ Circular</button>
-                <button class="btn btn-whatsapp-tardanza" data-estudiante="${g.estudiante}" data-total="${g.total}" data-mes="${g.mes}" data-fechas="${(g.fechas || []).join('|')}" style="background:#25D366;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;">💬 WhatsApp</button>
+                <button class="btn btn-whatsapp-tardanza" data-estudiante="${g.estudiante}" data-total="${g.total}" data-mes="${g.mes}" data-curso="${g.curso}" data-año="${g.año}" data-fechas="${(g.fechas || []).join('|')}" style="background:#25D366;color:white;padding:5px 10px;font-size:0.85em;border-radius:6px;">💬 WhatsApp</button>
             `;
         } else {
             botonCircular = '<span style="color:#999;font-size:0.85em;">-</span>';
@@ -1915,6 +2025,7 @@ function buscarTardanzas() {
             <td>${g.curso}</td>
             <td>${g.mes} ${g.año}</td>
             <td><strong>${g.total}</strong></td>
+            <td onclick="event.stopPropagation();">${_celdaCitacionTardanza(g.estudiante, g.mes, g.año, g.total)}</td>
             <td onclick="event.stopPropagation();">${botonCircular}</td>
         </tr>
     `;
@@ -1959,8 +2070,10 @@ function buscarTardanzas() {
                 const estudiante = this.dataset.estudiante;
                 const total = this.dataset.total;
                 const mes = this.dataset.mes;
+                const curso = this.dataset.curso || '';
+                const anio = this.dataset.año || '';
                 const fechas = (this.dataset.fechas || '').split('|').filter(Boolean);
-                enviarWhatsAppTardanzas(estudiante, total, mes, fechas);
+                enviarWhatsAppTardanzas(estudiante, total, mes, fechas, curso, anio);
             });
         });
     }, 100);
@@ -2171,7 +2284,7 @@ Nota: Todo este proceso deberá ser escrito y firmado por ambas partes para tene
 // ==========================================
 // ENVIAR WHATSAPP POR TARDANZAS
 // ==========================================
-function enviarWhatsAppTardanzas(estudiante, total, mes, fechas) {
+function enviarWhatsAppTardanzas(estudiante, total, mes, fechas, curso, anio) {
     // Buscar el contacto del estudiante en datosContactos
     const contactoEstudiante = datosContactos.find(c => {
         return normalizarNombreCmp(c['Nombre Estudiante'] || c.estudiante || '') === normalizarNombreCmp(estudiante);
@@ -2259,8 +2372,11 @@ function enviarWhatsAppTardanzas(estudiante, total, mes, fechas) {
     document.querySelectorAll('.btn-whatsapp-numero').forEach(function(btn) {
         btn.addEventListener('click', function() {
             const numero = this.dataset.numero;
+            const label = this.dataset.label || '';
             abrirWhatsApp(numero, mensajeTardanzas);
             modal.remove();
+            // Crear la citación automáticamente (solo desde el módulo de Tardanzas)
+            _registrarCitacionTardanza(estudiante, curso, mes, anio, total, fechas, label, numero);
         });
         
         // Efecto hover
